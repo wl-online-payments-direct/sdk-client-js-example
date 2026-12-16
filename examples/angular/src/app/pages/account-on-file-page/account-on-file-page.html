@@ -17,7 +17,9 @@
       <wl-input label="Expiry date" id="expiry-date" formControlName="expiryDate"
                 required
                 [defaultValue]="getExpiryDate()"
-                [disabled]="true"
+                [classes]="((form.get('expiryDate')?.touched && form.get('expiryDate')?.invalid && form.get('expiryDate')?.dirty) ? 'error ' : '')"
+                [maskProduct]="paymentProduct"
+                maskField="expiryDate"
       >
       </wl-input>
       @if (hasField('cvv')) {
@@ -31,14 +33,19 @@
         </wl-input>
       }
     </div>
-    <wl-input label="Cardholder Name" classes="field"
+    <wl-input label="Cardholder Name"
               formControlName="cardholderName"
               id="cardholderName"
               required
               [defaultValue]="getCardholderName()"
-              [disabled]="true"
+              [classes]="((form.get('cardholderName')?.touched && form.get('cardholderName')?.invalid && form.get('cardholderName')?.dirty) ? 'error ' : '')"
+              [maskProduct]="paymentProduct"
+              maskField="cardholderName"
     >
     </wl-input>
     <button class="button primary" type="submit">Pay now</button>
   </form>
+  @if (errorMessage()) {
+    <div class='error' id='errorMessage'>{{ errorMessage() }}</div>
+  }
 </div>

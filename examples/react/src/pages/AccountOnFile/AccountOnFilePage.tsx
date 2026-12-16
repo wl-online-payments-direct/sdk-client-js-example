@@ -28,6 +28,10 @@ import translations from '../../translations/translations.ts';
 import PaymentRequestUtility from '@shared/utilities/PaymentRequestUtility';
 import PaymentProductService from '@shared/services/PaymentProductService.ts';
 
+type AccountOnFileField = 'expiryDate' | 'cardholderName';
+
+const ACCOUNT_ON_FILE_FIELDS: AccountOnFileField[] = ['expiryDate', 'cardholderName'];
+
 const AccountOnFilePage = () => {
     const navigate = useNavigate();
     const sdk = useRef<OnlinePaymentSdk>(null);
@@ -40,8 +44,23 @@ const AccountOnFilePage = () => {
     const [accountOnFile, setAccountOnFile] = useState<AccountOnFile>();
     const [cvv, setCvv] = useState<string>();
     const [error, setError] = useState(false);
+    const [writableFields, setWritableFields] = useState<AccountOnFileField[]>([]);
+    const [values, setValues] = useState<Record<AccountOnFileField, string>>({ expiryDate: '', cardholderName: '' });
+    const [fieldErrors, setFieldErrors] = useState<Record<AccountOnFileField, boolean>>({
+        expiryDate: false,
+        cardholderName: false
+    });
+    const [errorMessage, setErrorMessage] = useState('');
 
     const [isLoading, setIsLoading] = useState(true);
+
+    const hasField = (id: string) => !!paymentProduct?.fields.find((field) => field.id === id);
+
+    const getMaskedValue = (key: string, value?: string) => {
+        const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, value);
+
+        return paymentRequest?.getField(key).getMaskedValue() ?? value ?? '';
+    };
 
     useEffect(() => {
         const initData = async () => {
@@ -99,9 +118,26 @@ const AccountOnFilePage = () => {
 
         const accountOnFileId = StorageService.getAccountOnFileId();
         if (accountOnFileId) {
-            setAccountOnFile(paymentProduct.accountsOnFile.find((aof) => aof.id === accountOnFileId));
+            const selectedAccountOnFile = paymentProduct.accountsOnFile.find((aof) => aof.id === accountOnFileId);
+
+            setAccountOnFile(selectedAccountOnFile);
+            setWritableFields(
+                ACCOUNT_ON_FILE_FIELDS.filter((field) => hasField(field) && !!selectedAccountOnFile?.isWritable(field))
+            );
+            setValues({
+                expiryDate: getMaskedValue('expiryDate', selectedAccountOnFile?.getValue('expiryDate')),
+                cardholderName: selectedAccountOnFile?.getValue('cardholderName') ?? ''
+            });
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [paymentProduct]);
+
+    const handleChangeField = (key: AccountOnFileField, value: string) => {
+        const field = PaymentRequestUtility.get(paymentProduct, key, value)?.getField(key);
+
+        setValues((prev) => ({ ...prev, [key]: field?.getMaskedValue() ?? value }));
+        setFieldErrors((prev) => ({ ...prev, [key]: !field?.validate().isValid }));
+    };
 
     const handleChangeCvv = (value: string, key: string) => {
         const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, value);
@@ -116,35 +152,46 @@ const AccountOnFilePage = () => {
         setCvv(maskedCvv);
     };
 
-    const getExpiryDateMaskedValue = () => {
-        const paymentRequest = PaymentRequestUtility.get(
-            paymentProduct,
-            'expiryDate',
-            accountOnFile?.getValue('expiryDate')
-        );
-
-        return paymentRequest?.getField('expiryDate').getMaskedValue() ?? '';
-    };
-
     const handleProcessPayment = (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
 
-        const paymentRequest = PaymentRequestUtility.get(paymentProduct, 'cvv', cvv)!;
-        if (accountOnFile) {
-            paymentRequest.setAccountOnFile(accountOnFile);
+        const paymentRequest = PaymentRequestUtility.get(paymentProduct);
+        if (!paymentRequest || !accountOnFile || !paymentProduct) {
+            return;
         }
 
-        if (paymentRequest.validate().isValid && accountOnFile && cvv && paymentProduct?.id) {
-            StorageService.setPaymentRequest(paymentRequest);
+        paymentRequest.setAccountOnFile(accountOnFile);
 
-            StorageService.setCardPaymentSpecificData({
-                token: accountOnFile.id,
-                cvv: cvv,
-                paymentProductId: paymentProduct.id
-            });
-
-            navigate('/payment/finalize');
+        if (hasField('cvv')) {
+            paymentRequest.setValue('cvv', cvv ?? '');
         }
+
+        writableFields
+            .filter((field) => values[field] !== getMaskedValue(field, accountOnFile.getValue(field)))
+            .forEach((field) => paymentRequest.setValue(field, values[field]));
+
+        const validationResult = paymentRequest.validate();
+        if (!validationResult.isValid) {
+            setErrorMessage(
+                'Errors: ' +
+                    validationResult.errors
+                        .map((error) => `${error.paymentProductFieldId}: ${error.errorMessage}`)
+                        .join(', ')
+            );
+            return;
+        }
+
+        setErrorMessage('');
+
+        StorageService.setPaymentRequest(paymentRequest);
+
+        StorageService.setCardPaymentSpecificData({
+            token: accountOnFile.id,
+            cvv: cvv ?? '',
+            paymentProductId: paymentProduct.id
+        });
+
+        navigate('/payment/finalize');
     };
 
     return (
@@ -184,11 +231,13 @@ const AccountOnFilePage = () => {
                         id='expiryDate'
                         type='text'
                         label={translations.expiry_date}
-                        value={accountOnFile ? getExpiryDateMaskedValue() : ''}
-                        disabled={true}
+                        value={values.expiryDate}
+                        onChange={(value) => handleChangeField('expiryDate', value)}
+                        disabled={!writableFields.includes('expiryDate')}
                         required={true}
+                        fieldAttrs={{ className: fieldErrors.expiryDate ? 'error' : '' }}
                     />
-                    {paymentProduct?.fields.find((field) => field.id === 'cvv') && (
+                    {hasField('cvv') && (
                         <Input
                             id='cvv'
                             value={cvv}
@@ -204,14 +253,19 @@ const AccountOnFilePage = () => {
                     id='cardholderName'
                     type='text'
                     label={translations.cardholder_name}
-                    value={accountOnFile?.getValue('cardholderName') ?? ''}
-                    disabled={true}
+                    value={values.cardholderName}
+                    onChange={(value) => handleChangeField('cardholderName', value)}
+                    disabled={!writableFields.includes('cardholderName')}
                     required={true}
+                    fieldAttrs={{ className: fieldErrors.cardholderName ? 'error' : '' }}
                 />
                 <button className='button primary' type='submit'>
                     {translations.pay_now}
                 </button>
             </form>
+            <div id='error' className='error'>
+                {errorMessage}
+            </div>
         </div>
     );
 };

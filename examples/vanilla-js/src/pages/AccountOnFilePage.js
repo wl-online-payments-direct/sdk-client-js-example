@@ -21,6 +21,8 @@ import NumberFormatter from '../utilities/NumberFormatter.js';
 import PaymentRequestUtility from '../utilities/PaymentRequestUtility.js';
 import PaymentProductService from '@javascript-sdk-example/shared/services/PaymentProductService';
 
+const ACCOUNT_ON_FILE_FIELDS = ['expiryDate', 'cardholderName'];
+
 /**
  * The "account on file" page.
  * Renders a page for entering cvv with prefilled values from a selected account on file.
@@ -40,6 +42,30 @@ const AccountOnFilePage = () => {
 
     let accountOnFile;
 
+    /** @type string[] */
+    let writableFields = [];
+
+    /**
+     * Checks whether the selected payment product has the given field.
+     *
+     * @param {string} id
+     * @returns {boolean}
+     */
+    const hasField = (id) => !!paymentProduct?.fields.find((field) => field.id === id);
+
+    /**
+     * Applies the payment product mask of the given field to a value.
+     *
+     * @param {string} key
+     * @param {string} [value]
+     * @returns {string}
+     */
+    const getMaskedValue = (key, value) => {
+        const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, value);
+
+        return paymentRequest?.getField(key).getMaskedValue() ?? value ?? '';
+    };
+
     /**
      * Returns the page HTML.
      *
@@ -47,15 +73,6 @@ const AccountOnFilePage = () => {
      * @returns {string}
      */
     const getTemplate = (paymentDetails) => {
-        let paymentRequest;
-        if (accountOnFile) {
-            paymentRequest = PaymentRequestUtility.get(
-                paymentProduct,
-                'expiryDate',
-                accountOnFile.attributeByKey['expiryDate'].value
-            );
-        }
-
         return `
             <div class="page flex column center">
                 ${Logo.render()}
@@ -66,10 +83,10 @@ const AccountOnFilePage = () => {
                 <form class="form" id="creditCardForm">
                     ${FormField.getInputField('Card number', 'cardNumber', 'text', true, {}, accountOnFile.label ?? '', true)}
                     <div class="flex row">
-                        ${FormField.getInputField('Expiry date', 'expiryDate', 'text', true, {}, paymentRequest ? paymentRequest.getField('expiryDate').getMaskedValue() : '', true)}
-                        ${paymentProduct?.fields.find((f) => f.id === 'cvv') ? FormField.getInputField('Security code', 'cvv', 'number', true, { step: 1 }) : ''}
+                        ${FormField.getInputField('Expiry date', 'expiryDate', 'text', true, {}, getMaskedValue('expiryDate', accountOnFile.getValue('expiryDate')), !writableFields.includes('expiryDate'))}
+                        ${hasField('cvv') ? FormField.getInputField('Security code', 'cvv', 'number', true, { step: 1 }) : ''}
                     </div>
-                    ${FormField.getInputField('Cardholder name', 'cardholderName', 'text', true, {}, accountOnFile.getValue('cardholderName'), true)}
+                    ${FormField.getInputField('Cardholder name', 'cardholderName', 'text', true, {}, accountOnFile.getValue('cardholderName') ?? '', !writableFields.includes('cardholderName'))}
                     <div id="networks"></div>
                     <button class="button primary" type="submit">Pay now</button>
                 </form>
@@ -79,25 +96,25 @@ const AccountOnFilePage = () => {
     };
 
     /**
-     * Initializes the form validator for CVV
+     * Initializes the form validators for CVV and the writable account on file fields
      * Uses the PaymentRequest object from the SDK to format (mask)
      */
     const setValidatorsAndFormatters = () => {
-        const key = 'cvv';
-        // add formatting cvv on input
-        form.elements[key]?.addEventListener('input', (e) => {
-            const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, e.target.value);
-            e.target.value = paymentRequest.getField(key).getMaskedValue();
-        });
+        ['cvv', ...writableFields].forEach((key) => {
+            // add formatting on input
+            form.elements[key]?.addEventListener('input', (e) => {
+                e.target.value = getMaskedValue(key, e.target.value);
+            });
 
-        // add cvv validation on change
-        form.elements[key]?.addEventListener('change', (e) => {
-            const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, e.target.value);
-            if (!paymentRequest.getField(key).validate().isValid) {
-                e.target.classList.add('error');
-            } else {
-                e.target.classList.remove('error');
-            }
+            // add validation on change
+            form.elements[key]?.addEventListener('change', (e) => {
+                const paymentRequest = PaymentRequestUtility.get(paymentProduct, key, e.target.value);
+                if (!paymentRequest.getField(key).validate().isValid) {
+                    e.target.classList.add('error');
+                } else {
+                    e.target.classList.remove('error');
+                }
+            });
         });
     };
 
@@ -111,19 +128,39 @@ const AccountOnFilePage = () => {
         e.preventDefault();
         e.stopPropagation();
 
-        const paymentRequest = PaymentRequestUtility.get(paymentProduct, 'cvv', form.elements['cvv']?.value ?? '');
+        const errorPlaceholder = document.getElementById('error');
+        const cvv = form.elements['cvv']?.value ?? '';
+        const paymentRequest = PaymentRequestUtility.get(paymentProduct);
         paymentRequest.setAccountOnFile(accountOnFile);
 
-        if (paymentRequest.validate().isValid) {
-            StorageService.setPaymentRequest(paymentRequest);
-            StorageService.setCardPaymentSpecificData({
-                token: accountOnFile.id,
-                cvv: form.elements['cvv'].value,
-                paymentProductId: paymentProduct.id
-            });
-
-            window.location.href = Pages.Finalize;
+        if (hasField('cvv')) {
+            paymentRequest.setValue('cvv', cvv);
         }
+
+        writableFields
+            .filter((field) => form.elements[field].value !== getMaskedValue(field, accountOnFile.getValue(field)))
+            .forEach((field) => paymentRequest.setValue(field, form.elements[field].value));
+
+        const validationResult = paymentRequest.validate();
+        if (!validationResult.isValid) {
+            errorPlaceholder.innerText =
+                'Errors: ' +
+                validationResult.errors
+                    .map((error) => `${error.paymentProductFieldId}: ${error.errorMessage}`)
+                    .join(', ');
+            return;
+        }
+
+        errorPlaceholder.innerText = '';
+
+        StorageService.setPaymentRequest(paymentRequest);
+        StorageService.setCardPaymentSpecificData({
+            token: accountOnFile.id,
+            cvv,
+            paymentProductId: paymentProduct.id
+        });
+
+        window.location.href = Pages.Finalize;
     };
 
     /**
@@ -149,6 +186,7 @@ const AccountOnFilePage = () => {
         }
 
         accountOnFile = paymentProduct.accountsOnFile.find((aof) => aof.id === StorageService.getAccountOnFileId());
+        writableFields = ACCOUNT_ON_FILE_FIELDS.filter((field) => hasField(field) && accountOnFile?.isWritable(field));
 
         mountingPoint.innerHTML = getTemplate(context);
         form = document.getElementById('creditCardForm');

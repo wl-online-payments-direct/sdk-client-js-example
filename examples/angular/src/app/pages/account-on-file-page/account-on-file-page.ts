@@ -35,6 +35,10 @@ type AccountOnFilePaymentForm = {
   cardholderName: FormControl<string>;
 };
 
+type AccountOnFileField = 'expiryDate' | 'cardholderName';
+
+const ACCOUNT_ON_FILE_FIELDS: AccountOnFileField[] = ['expiryDate', 'cardholderName'];
+
 @Component({
   selector: 'app-account-on-file-selection-page',
   imports: [FormInput, FormsModule, LogoComponent, ReactiveFormsModule, RouterLink],
@@ -55,6 +59,10 @@ export class AccountOnFilePage {
 
   isLoading: boolean = true;
 
+  writableFields: AccountOnFileField[] = [];
+
+  errorMessage = signal('');
+
   form = new FormGroup<AccountOnFilePaymentForm>({
     cvv: new FormControl('', { nonNullable: true }),
     cardholderName: new FormControl({ value: '', disabled: true }, { nonNullable: true }),
@@ -63,8 +71,18 @@ export class AccountOnFilePage {
   });
 
   setupValidators() {
-    const fields = ['cvv'] as const;
+    const fields = ['cvv', ...this.writableFields];
     PaymentValidation.applyValidators(this.form, this.paymentProduct, fields);
+  }
+
+  setupWritableFields() {
+    const accountOnFile = this.accountOnFile();
+
+    this.writableFields = ACCOUNT_ON_FILE_FIELDS.filter(
+      (field) => this.hasField(field) && !!accountOnFile?.isWritable(field),
+    );
+
+    this.writableFields.forEach((field) => this.form.controls[field].enable());
   }
 
   constructor(private loader: LoaderService) {
@@ -95,6 +113,7 @@ export class AccountOnFilePage {
     const aofId = StorageService.getAccountOnFileId();
     this.accountOnFile.set(this.paymentProduct?.accountsOnFile.find((aof) => aof.id === aofId));
 
+    this.setupWritableFields();
     this.setupValidators();
 
     this.isLoading = false;
@@ -112,25 +131,50 @@ export class AccountOnFilePage {
   handleProcessPayment() {
     this.accountOnFileFormRef.nativeElement.reportValidity();
 
-    const paymentRequest = PaymentRequestUtility.get(
-      this.paymentProduct ?? undefined,
-      'cvv',
-      this.form.getRawValue().cvv,
-    )!;
-
-    this.accountOnFile() && paymentRequest.setAccountOnFile(this.accountOnFile());
-
-    if (paymentRequest.validate().isValid && !!this.form.get('cvv')) {
-      StorageService.setPaymentRequest(paymentRequest);
-
-      StorageService.setCardPaymentSpecificData({
-        token: this.accountOnFile()!.id,
-        cvv: this.form.getRawValue().cvv!,
-        paymentProductId: this.paymentProduct!.id,
-      });
-
-      void this.router.navigate(['payment/finalize']);
+    const accountOnFile = this.accountOnFile();
+    const paymentRequest = PaymentRequestUtility.get(this.paymentProduct ?? undefined);
+    if (!paymentRequest || !accountOnFile || !this.paymentProduct) {
+      return;
     }
+
+    paymentRequest.setAccountOnFile(accountOnFile);
+
+    const values = this.form.getRawValue();
+    if (this.hasField('cvv')) {
+      paymentRequest.setValue('cvv', values.cvv);
+    }
+
+    const accountOnFileValues = {
+      expiryDate: this.getExpiryDate(),
+      cardholderName: this.getCardholderName(),
+    };
+
+    this.writableFields
+      .filter((field) => values[field] !== accountOnFileValues[field])
+      .forEach((field) => paymentRequest.setValue(field, values[field]));
+
+    const validationResult = paymentRequest.validate();
+    if (!validationResult.isValid) {
+      this.errorMessage.set(
+        'Errors: ' +
+          validationResult.errors
+            .map((error) => `${error.paymentProductFieldId}: ${error.errorMessage}`)
+            .join(', '),
+      );
+      return;
+    }
+
+    this.errorMessage.set('');
+
+    StorageService.setPaymentRequest(paymentRequest);
+
+    StorageService.setCardPaymentSpecificData({
+      token: accountOnFile.id,
+      cvv: values.cvv,
+      paymentProductId: this.paymentProduct.id,
+    });
+
+    void this.router.navigate(['payment/finalize']);
   }
 
   getCardNumber() {

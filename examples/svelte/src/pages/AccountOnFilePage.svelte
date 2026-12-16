@@ -30,6 +30,10 @@
 	import PaymentProductService from '#shared/services/PaymentProductService';
 	import Loader from '../components/Loader/Loader.svelte';
 
+	type AccountOnFileField = 'expiryDate' | 'cardholderName';
+
+	const ACCOUNT_ON_FILE_FIELDS: AccountOnFileField[] = ['expiryDate', 'cardholderName'];
+
 	let sdk: OnlinePaymentSdk | null = null;
 	let paymentContext: PaymentContextWithAmount | null;
 	let paymentProduct: PaymentProduct | null;
@@ -37,6 +41,13 @@
 	let cvv: string = '';
 	let error: boolean = false;
 	let isLoading: boolean = true;
+	let writableFields: AccountOnFileField[] = [];
+	let values: Record<AccountOnFileField, string> = { expiryDate: '', cardholderName: '' };
+	let fieldErrors: Record<AccountOnFileField, boolean> = {
+		expiryDate: false,
+		cardholderName: false
+	};
+	let errorMessage: string = '';
 
 	const initData = async () => {
 		loader.show();
@@ -72,6 +83,14 @@
 				accountOnFile = paymentProduct?.accountsOnFile.find(
 					(aof) => aof.id === accountOnFileId
 				);
+
+				writableFields = ACCOUNT_ON_FILE_FIELDS.filter(
+					(field) => hasField(field) && !!accountOnFile?.isWritable(field)
+				);
+				values = {
+					expiryDate: getMaskedValue('expiryDate', accountOnFile?.getValue('expiryDate')),
+					cardholderName: accountOnFile?.getValue('cardholderName') ?? ''
+				};
 
 				loader.hide();
 				return;
@@ -110,22 +129,40 @@
 	};
 
 	/**
-	 * Retrieves the masked expiry date value from the stored account on file.
+	 * Checks whether the selected payment product has the given field.
 	 *
-	 * @returns The masked expiry date if available, otherwise the raw value or empty string
+	 * @param id - The field id
+	 * @returns True if the payment product has the field
 	 */
-	const getExpiryDateMaskedValue = (): string => {
-		const request = PaymentRequestUtility.get(
-			paymentProduct,
-			'expiryDate',
-			accountOnFile?.getValue('expiryDate')
-		);
+	const hasField = (id: string): boolean => {
+		return !!paymentProduct?.fields.find((field) => field.id === id);
+	};
 
-		return (
-			request?.getField('expiryDate').getMaskedValue() ??
-			accountOnFile?.getValue('expiryDate') ??
-			''
-		);
+	/**
+	 * Applies the payment product mask of the given field to a value.
+	 *
+	 * @param key - The field id
+	 * @param value - The raw value
+	 * @returns The masked value if available, otherwise the raw value or empty string
+	 */
+	const getMaskedValue = (key: string, value?: string): string => {
+		const request = PaymentRequestUtility.get(paymentProduct, key, value);
+
+		return request?.getField(key).getMaskedValue() ?? value ?? '';
+	};
+
+	/**
+	 * Handles changes of a writable account on file field, validates, masks, and updates the state.
+	 *
+	 * @param key - The field id
+	 * @param e - The input event
+	 */
+	const onFieldChange = (key: AccountOnFileField, e: Event): void => {
+		const value = (e.target as HTMLInputElement).value;
+		const field = PaymentRequestUtility.get(paymentProduct, key, value)?.getField(key);
+
+		values = { ...values, [key]: field?.getMaskedValue() ?? value };
+		fieldErrors = { ...fieldErrors, [key]: !field?.validate().isValid };
 	};
 
 	/**
@@ -136,27 +173,44 @@
 	const handleSubmit = (event: Event): void => {
 		event.preventDefault();
 
-		const request = PaymentRequestUtility.get(paymentProduct)!;
-
-		if (accountOnFile) {
-			request.setAccountOnFile(accountOnFile);
+		const request = PaymentRequestUtility.get(paymentProduct);
+		if (!request || !accountOnFile || !paymentProduct) {
+			return;
 		}
 
-		if (cvv && paymentProduct?.id) {
+		request.setAccountOnFile(accountOnFile);
+
+		if (hasField('cvv')) {
 			request.setValue('cvv', cvv);
 		}
 
-		if (request?.validate().isValid && accountOnFile?.id && cvv && paymentProduct?.id) {
-			StorageService.setPaymentRequest(request);
+		writableFields
+			.filter(
+				(field) => values[field] !== getMaskedValue(field, accountOnFile?.getValue(field))
+			)
+			.forEach((field) => request.setValue(field, values[field]));
 
-			StorageService.setCardPaymentSpecificData({
-				token: accountOnFile.id,
-				cvv,
-				paymentProductId: paymentProduct.id
-			});
-
-			goto(resolve('/payment/finalize'));
+		const validationResult = request.validate();
+		if (!validationResult.isValid) {
+			errorMessage =
+				'Errors: ' +
+				validationResult.errors
+					.map((error) => `${error.paymentProductFieldId}: ${error.errorMessage}`)
+					.join(', ');
+			return;
 		}
+
+		errorMessage = '';
+
+		StorageService.setPaymentRequest(request);
+
+		StorageService.setCardPaymentSpecificData({
+			token: accountOnFile.id,
+			cvv,
+			paymentProductId: paymentProduct.id
+		});
+
+		goto(resolve('/payment/finalize'));
 	};
 
 	/**
@@ -213,12 +267,14 @@
 				id="expiryDate"
 				type="text"
 				label={translations.expiry_date}
-				value={accountOnFile ? getExpiryDateMaskedValue() : ''}
-				disabled
+				value={values.expiryDate}
+				disabled={!writableFields.includes('expiryDate')}
 				required
+				on:input={(e) => onFieldChange('expiryDate', e)}
+				fieldAttrs={{ class: fieldErrors.expiryDate ? 'error' : '' }}
 			/>
 
-			{#if paymentProduct?.fields.find((field) => field.id === 'cvv')}
+			{#if hasField('cvv')}
 				<Input
 					id="cvv"
 					type="text"
@@ -235,13 +291,17 @@
 			id="cardholderName"
 			type="text"
 			label={translations.cardholder_name}
-			value={accountOnFile?.getValue('cardholderName') ?? ''}
-			disabled
+			value={values.cardholderName}
+			disabled={!writableFields.includes('cardholderName')}
 			required
+			on:input={(e) => onFieldChange('cardholderName', e)}
+			fieldAttrs={{ class: fieldErrors.cardholderName ? 'error' : '' }}
 		/>
 
 		<button class="button primary" type="submit">
 			{translations.pay_now}
 		</button>
 	</form>
+
+	<div id="error" class="error">{errorMessage}</div>
 </div>
