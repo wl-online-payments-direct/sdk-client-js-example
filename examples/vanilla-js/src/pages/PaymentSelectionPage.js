@@ -145,7 +145,7 @@ const PaymentSelectionPage = () => {
         const product = await setSelectedProduct(productId);
         if (product.paymentMethod === 'card') {
             window.location = Pages.CreditCard;
-        } else if (product.paymentMethod === 'mobile' && product?.label === 'GOOGLEPAY') {
+        } else if (product.id === 320) {
             window.location = Pages.GooglePay;
         } else {
             document.getElementById('error').innerHTML = 'This payment product is not supported in this demo.';

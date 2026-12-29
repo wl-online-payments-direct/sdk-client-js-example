@@ -65,7 +65,8 @@ const StorageService = () => {
                 paymentProductId: null,
                 encryptedData: null,
                 cardPaymentSpecificData: null,
-                accountOnFileId: null
+                accountOnFileId: null,
+                confirmedAmount: null
             })
         );
     };
@@ -108,6 +109,21 @@ const StorageService = () => {
      */
     const getPaymentContext = () => {
         return getItem('paymentContext');
+    };
+
+    /**
+     * Gets the payment details for creating the payment, with the amount the customer confirmed.
+     * In your own integration, calculate the final amount on your server. Do not trust the amount sent by the browser.
+     *
+     * @returns {sdk.PaymentContextWithAmount | null}
+     */
+    const getFinalPaymentContext = () => {
+        const paymentContext = getPaymentContext();
+        const confirmedAmount = getItem('confirmedAmount');
+
+        return paymentContext && confirmedAmount
+            ? { ...paymentContext, amountOfMoney: confirmedAmount }
+            : paymentContext;
     };
 
     /**
@@ -206,9 +222,12 @@ const StorageService = () => {
      * Sets the PaymentRequest object.
      *
      * @param {sdk.PaymentRequest} paymentRequest
+     * @param {{amount: number, currencyCode: string} | null} [confirmedAmount] - Pass it when the customer confirmed
+     * another amount than the one in the payment context, for example with shipping costs added in the Google Pay window.
      */
-    const setPaymentRequest = (paymentRequest) => {
+    const setPaymentRequest = (paymentRequest, confirmedAmount = null) => {
         setItem('paymentRequest', { ...paymentRequest.getValues(), tokenize: paymentRequest.getTokenize() });
+        setItem('confirmedAmount', confirmedAmount);
     };
 
     /**
@@ -224,6 +243,7 @@ const StorageService = () => {
         getSessionData,
         setSessionDetails,
         getPaymentContext,
+        getFinalPaymentContext,
         setPaymentContext,
         getPaymentProductId,
         setPaymentProductId,

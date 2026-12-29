@@ -133,7 +133,7 @@ const handleProductSelection = async (id: number) => {
 
     if (product?.paymentMethod === 'card') {
         redirectToPage('/payment/credit-card');
-    } else if (product?.paymentMethod === 'mobile' && product?.label === 'GOOGLEPAY') {
+    } else if (product?.id === 320) {
         redirectToPage('/payment/google-pay');
     } else {
         errorMessage.value = translations.this_payment_product_is_not_supported_in_this_demo;

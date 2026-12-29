@@ -18,161 +18,197 @@ import Logo from '../components/Logo.js';
 import NumberFormatter from '../utilities/NumberFormatter.js';
 import EncryptionService from '../services/EncryptionService.js';
 import PaymentProductService from '@javascript-sdk-example/shared/services/PaymentProductService';
+import GooglePayUtility, { GOOGLE_PAY_CONTAINER_ID } from '@javascript-sdk-example/shared/utilities/GooglePayUtility';
 
 /**
  * A Google Pay page.
- * Renders a page for opening Google Pay Sheet.
+ * Renders the Google Pay button and, after the payment sheet closes, the customer details.
  *
  * @returns {{mount: ((function(HTMLElement): Promise<void>)|*)}}
  * @constructor
  */
 const GooglePayPage = () => {
-    /** @type sdk.PaymentProduct */
-    let paymentProduct;
-
     /** @type sdk.OnlinePaymentSdk */
     let sdkClient;
 
-    /** @type sdk.PaymentRequest */
-    let paymentRequest;
+    /** @type sdk.PaymentProduct */
+    let paymentProduct;
 
-    let paymentsClient = null;
-    let baseRequest = null;
+    /** @type sdk.PaymentContextWithAmount */
+    let paymentContext;
+
+    /** @type sdk.GooglePayInstance | null */
+    let googlePay = null;
+
+    /**
+     * With authorizePayment the token arrives there, not in paymentSuccess.
+     *
+     * @type string | undefined
+     */
+    let encryptedPaymentData;
+
+    let isActive = false;
 
     /**
      * Returns the page HTML.
      *
-     * @param {sdk.PaymentContext} paymentDetails
+     * @param {sdk.PaymentContextWithAmount} context
      * @returns {string}
      */
-    const getTemplate = (paymentDetails) => {
+    const getTemplate = (context) => {
         return `
             <div class="page flex column center">
                 ${Logo.render()}
                 <h1 class="m-0">Pay with Google Pay</h1>
-                <p class="self-start m-0"><strong>Total amount: ${NumberFormatter.formatAmount(paymentDetails.amountOfMoney)} ${paymentDetails.amountOfMoney.currencyCode}</strong></p>
+                <p class="self-start m-0"><strong>Total amount: ${NumberFormatter.formatAmount(context.amountOfMoney)} ${context.amountOfMoney.currencyCode}</strong></p>
                 <a href="${Pages.Payment}" class="button link self-start">← Back to payment method selection</a>
-                <div id="googlePay" class="form flex column center"></div>
-                <div id="error" class="error"></div>
+                <div id="googlePayPanel" class="form google-pay-panel form-max-height invisible">
+                    <p class="m-0">Pay with a card saved in your Google account.</p>
+                    <p class="m-0">Shipping is calculated in the Google Pay window.</p>
+                    <div id="${GOOGLE_PAY_CONTAINER_ID}" class="google-pay-button"></div>
+                </div>
+                <div id="customerDetails" class="form google-pay-panel" hidden>
+                    <h2 class="m-0">Customer details</h2>
+                    <dl id="customerDetailsList" class="google-pay-summary"></dl>
+                    <button id="continueButton" type="button" class="button primary">Continue</button>
+                </div>
+                <div id="errorMessage" class="error"></div>
             </div>
         `;
     };
 
     /**
-     * Creates base request
+     * Shows an error message.
      *
-     @param {string[]} allowedNetworks
-     @returns {Object} - The payment request base object.
+     * @param {string} message
      */
-    const createBaseRequest = (allowedNetworks) => ({
-        apiVersion: 2,
-        apiVersionMinor: 0,
-        allowedPaymentMethods: [
-            {
-                type: 'CARD',
-                parameters: {
-                    allowedAuthMethods: ['PAN_ONLY', 'CRYPTOGRAM_3DS'],
-                    allowedCardNetworks: allowedNetworks
-                }
-            }
-        ]
-    });
+    const showError = (message) => {
+        const errorMessage = document.getElementById('errorMessage');
+
+        if (errorMessage) {
+            errorMessage.textContent = message;
+        }
+    };
 
     /**
-     * Updates Payment Request object with token received from Google Pay.
-     * Encrypts data and stores it in StorageService.
-     * Redirects to Finalize Payment Page.
+     * Returns a description list value: the lines of an address, a text, or "-".
      *
-     * @param {string?} token
+     * @param {string | string[] | undefined} value
+     * @returns {HTMLElement}
      */
-    const handleEncryptGooglePayData = (token) => {
+    const createValue = (value) => {
+        const dd = document.createElement('dd');
+        const lines = Array.isArray(value) ? value : [value];
+
+        if (!value || lines.length === 0) {
+            dd.textContent = '-';
+            return dd;
+        }
+
+        lines.forEach((line) => {
+            const div = document.createElement('div');
+            div.textContent = line;
+            dd.appendChild(div);
+        });
+
+        return dd;
+    };
+
+    /**
+     * Shows the customer details from the Google Pay result instead of the Google Pay button.
+     *
+     * @param {sdk.GooglePayPaymentResult} result
+     */
+    const showCustomerDetails = (result) => {
+        const formatAddress = (address) => (address ? GooglePayUtility.formatAddress(address) : undefined);
+        const rows = [
+            ['Card', result.cardDescription],
+            ['Total', `${NumberFormatter.formatAmount(result.total)} ${result.total.currencyCode}`],
+            ['Shipping option', result.shippingOptionId],
+            ['Email', result.email],
+            ['Shipping address', formatAddress(result.shippingAddress)],
+            ['Billing address', formatAddress(result.billingAddress)]
+        ];
+
+        const list = document.getElementById('customerDetailsList');
+        list.replaceChildren();
+
+        rows.forEach(([label, value]) => {
+            const dt = document.createElement('dt');
+            dt.textContent = label;
+            list.append(dt, createValue(value));
+        });
+
+        document.getElementById('continueButton').onclick = () => continuePayment(result);
+        document.getElementById('googlePayPanel').hidden = true;
+        document.getElementById('customerDetails').hidden = false;
+        showError('');
+    };
+
+    /**
+     * Encrypts the Google Pay token, stores the payment request and redirects to the Finalize Payment Page.
+     *
+     * @param {sdk.GooglePayPaymentResult} result
+     * @returns {Promise<void>}
+     */
+    const continuePayment = async (result) => {
+        const token = result.encryptedPaymentData ?? encryptedPaymentData;
+
         if (!token) {
             return;
         }
 
+        const paymentRequest = new sdk.PaymentRequest(paymentProduct);
+
         paymentRequest.setValue('encryptedPaymentData', token);
 
-        if (paymentRequest.validate().isValid) {
-            EncryptionService.encrypt(sdkClient, paymentRequest)
-                .then(() => {
-                    StorageService.setPaymentRequest(paymentRequest);
-                    window.location.href = Pages.Finalize;
-                })
-                .catch((errors) => {
-                    document.getElementById('error').innerHTML = 'Errors: ' + JSON.stringify(errors);
-                });
+        if (!paymentRequest.validate().isValid) {
+            showError('The Google Pay payment data is not valid.');
+            return;
+        }
+
+        try {
+            await EncryptionService.encrypt(sdkClient, paymentRequest);
+            StorageService.setPaymentRequest(paymentRequest, result.total);
+            window.location.href = Pages.Finalize;
+        } catch (error) {
+            showError(error.message);
         }
     };
 
     /**
-     * Configures Google Pay via Payment Request Object and calls Google Pay Sheet
-     *
-     @param {sdk.PaymentContextWithAmount} paymentDetails - An object containing the payment details required to fetch payment products.
-     @param {sdk.PaymentProduct} paymentProduct - An object containing specific payment data used for Google Pay Request Object.
+     * Removes the Google Pay button when the customer leaves the page.
      */
-    const onGooglePayButtonClicked = (paymentDetails, paymentProduct) => {
-        const paymentRequest = Object.assign({}, baseRequest, {
-            allowedPaymentMethods: [
-                Object.assign({}, baseRequest.allowedPaymentMethods[0], {
-                    tokenizationSpecification: {
-                        type: 'PAYMENT_GATEWAY',
-                        parameters: {
-                            gateway: paymentProduct.paymentProduct320SpecificData.gateway,
-                            gatewayMerchantId: 'DemoMerchant'
-                        }
-                    }
-                })
-            ],
-            merchantInfo: {
-                merchantName: 'Demo Merchant'
-            },
-            transactionInfo: {
-                totalPriceStatus: 'FINAL',
-                totalPrice: NumberFormatter.formatAmountForGooglePay(paymentDetails.amountOfMoney),
-                currencyCode: paymentDetails.amountOfMoney.currencyCode,
-                countryCode: paymentDetails.countryCode
-            }
-        });
-
-        paymentsClient
-            .loadPaymentData(paymentRequest)
-            .then((paymentData) => {
-                handleEncryptGooglePayData(paymentData?.paymentMethodData?.tokenizationData?.token);
-            })
-            .catch((errors) => {
-                console.error(errors);
-            });
+    const leavePage = () => {
+        isActive = false;
+        googlePay?.unmount();
+        googlePay = null;
     };
 
     /**
-     * Initializes the Google Pay button, saves SDK Payment Request and prepares Google Pay Sheet.
+     * Mounts the Google Pay button.
+     *
+     * @returns {Promise<void>}
      */
-    const setupGooglePayIntegration = () => {
-        const context = StorageService.getPaymentContext();
+    const mountGooglePay = async () => {
+        const instance = await sdkClient
+            .googlePay(paymentContext)
+            .config(
+                GooglePayUtility.createConfig(paymentContext.amountOfMoney.amount, (result) => {
+                    encryptedPaymentData = result.encryptedPaymentData;
+                })
+            )
+            .on('paymentSuccess', showCustomerDetails)
+            .on('paymentError', (error) => showError(error.message))
+            .mount(GOOGLE_PAY_CONTAINER_ID);
 
-        paymentRequest = new sdk.PaymentRequest(paymentProduct);
+        if (!isActive) {
+            instance.unmount();
+            return;
+        }
 
-        baseRequest = createBaseRequest(paymentProduct.paymentProduct320SpecificData.networks);
-
-        paymentsClient = new google.payments.api.PaymentsClient({
-            environment: 'TEST'
-        });
-
-        paymentsClient
-            .isReadyToPay(baseRequest)
-            .then((response) => {
-                if (response.result) {
-                    // noinspection JSUnusedGlobalSymbols
-                    const button = paymentsClient.createButton({
-                        onClick: () => onGooglePayButtonClicked(context, paymentProduct)
-                    });
-                    document.getElementById('googlePay').appendChild(button);
-                }
-            })
-            .catch((err) => {
-                console.error(err);
-                document.getElementById('error').innerHTML = 'Google Pay not ready.';
-            });
+        googlePay = instance;
+        document.getElementById('googlePayPanel').classList.remove('invisible');
     };
 
     /**
@@ -183,22 +219,30 @@ const GooglePayPage = () => {
      */
     const init = async (mountingPoint) => {
         Loader.show();
-        const context = StorageService.getPaymentContext();
-        sdkClient = sdk.init(StorageService.getSessionData());
 
-        paymentProduct = await PaymentProductService.getPaymentProduct(
-            sdkClient,
-            StorageService.getPaymentProductId(),
-            context
-        ).catch((error) => console.error(error));
+        try {
+            paymentContext = StorageService.getPaymentContext();
+            sdkClient = sdk.init(StorageService.getSessionData());
+            paymentProduct = await PaymentProductService.getPaymentProduct(
+                sdkClient,
+                Number(StorageService.getPaymentProductId()),
+                paymentContext
+            );
 
-        if (!paymentProduct) {
-            window.location = Pages.Payment;
+            if (!paymentProduct) {
+                window.location.href = Pages.Payment;
+                return;
+            }
+
+            mountingPoint.innerHTML = getTemplate(paymentContext);
+            isActive = true;
+            window.addEventListener('hashchange', leavePage, { once: true });
+            await mountGooglePay().catch((error) =>
+                showError(GooglePayUtility.isNotAvailable(error) ? 'Google Pay is not available.' : error.message)
+            );
+        } finally {
+            Loader.hide();
         }
-
-        mountingPoint.innerHTML = getTemplate(context);
-        Loader.hide();
-        setupGooglePayIntegration();
     };
 
     /**

@@ -10,37 +10,25 @@
  * Please contact Worldline for questions regarding license and user rights.
  */
 import {
+  type GooglePayAddress,
+  type GooglePayInstance,
+  type GooglePayPaymentResult,
   init,
-  OnlinePaymentSdk,
-  PaymentContextWithAmount,
-  PaymentProduct,
+  type OnlinePaymentSdk,
+  type PaymentContextWithAmount,
+  type PaymentProduct,
   PaymentRequest,
+  type SdkError,
 } from 'onlinepayments-sdk-client-js';
-import {
-  ChangeDetectorRef,
-  Component,
-  computed,
-  ElementRef,
-  inject,
-  OnInit,
-  signal,
-  ViewChild,
-} from '@angular/core';
+import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import { Router, RouterLink } from '@angular/router';
 import StorageService from '@shared/services/StorageService';
 import NumberFormatter from '@shared/utilities/NumberFormatter';
-import { LogoComponent } from '../../components/logo/logo';
-import { Router, RouterLink } from '@angular/router';
 import EncryptionService from '@shared/services/EncryptionService';
 import PaymentProductService from '@shared/services/PaymentProductService';
+import GooglePayUtility, { GOOGLE_PAY_CONTAINER_ID } from '@shared/utilities/GooglePayUtility';
+import { LogoComponent } from '../../components/logo/logo';
 import { LoaderService } from '../../services/loader-service';
-
-declare const google: any;
-
-declare global {
-  interface Window {
-    google: any;
-  }
-}
 
 @Component({
   selector: 'google-pay-page',
@@ -48,178 +36,123 @@ declare global {
   templateUrl: './google-pay-page.html',
   imports: [LogoComponent, RouterLink],
 })
-export class GooglePayPage implements OnInit {
+export class GooglePayPage implements OnInit, OnDestroy {
   router = inject(Router);
 
-  @ViewChild('googlePayContainer') container!: ElementRef<HTMLElement>;
+  readonly containerId = GOOGLE_PAY_CONTAINER_ID;
 
   sdk: OnlinePaymentSdk | null = null;
   paymentProduct: PaymentProduct | null = null;
-
   paymentContext: PaymentContextWithAmount | null = StorageService.getPaymentContext();
 
   errorMessage = signal('');
-  isLoading: boolean = true;
+  isMounted = signal(false);
+  paymentResult = signal<GooglePayPaymentResult | null>(null);
 
-  private paymentsClient!: any;
-  private readonly ENVIRONMENT = 'TEST';
-  private readonly baseRequest = { apiVersion: 2, apiVersionMinor: 0 };
-  private readonly baseAllowedAuthMethods = ['PAN_ONLY', 'CRYPTOGRAM_3DS'];
+  private googlePay: GooglePayInstance | null = null;
+  // With authorizePayment the token arrives there, not in paymentSuccess.
+  private encryptedPaymentData: string | undefined;
+  private isActive = true;
 
-  constructor(
-    private loader: LoaderService,
-    private cdr: ChangeDetectorRef,
-  ) {}
+  constructor(private loader: LoaderService) {}
+
+  ngOnInit() {
+    this.initData().catch((error: SdkError) =>
+      this.errorMessage.set(
+        GooglePayUtility.isNotAvailable(error) ? 'Google Pay is not available.' : error.message,
+      ),
+    );
+  }
+
+  ngOnDestroy() {
+    this.isActive = false;
+    this.googlePay?.unmount();
+  }
 
   async initData(): Promise<void> {
     this.loader.show();
 
-    this.sdk = init(StorageService.getSessionData()!);
-
-    this.paymentProduct = await PaymentProductService.getPaymentProduct(
-      this.sdk,
-      Number(StorageService.getPaymentProductId()!),
-      StorageService.getPaymentContext()!,
-    );
-
-    if (!this.paymentProduct) {
-      void this.router.navigate(['/payment']);
-    }
-
-    if (!window.google?.payments?.api) {
-      this.errorMessage.set('Error loading Google Pay.');
-      return;
-    }
-
-    this.paymentsClient = new google.payments.api.PaymentsClient({
-      environment: this.ENVIRONMENT,
-    });
-
-    this.isLoading = false;
-    this.cdr.detectChanges();
-
-    void this.isGooglePayButtonReady();
-
-    this.loader.hide();
-  }
-
-  ngOnInit() {
-    this.initData().catch((error) => console.error(error));
-  }
-
-  private async isGooglePayButtonReady() {
-    const baseCardPaymentMethod = {
-      type: 'CARD',
-      parameters: {
-        allowedAuthMethods: this.baseAllowedAuthMethods,
-        allowedCardNetworks: this.paymentProduct?.paymentProduct320SpecificData?.networks,
-      },
-    };
-
     try {
-      const isReady = await this.paymentsClient.isReadyToPay({
-        ...this.baseRequest,
-        allowedPaymentMethods: [baseCardPaymentMethod],
-      });
-
-      if (isReady.result) {
-        const button = this.paymentsClient.createButton({
-          onClick: () => this.handleClick(),
-          allowedPaymentMethods: [this.getCardPaymentMethod()],
-          buttonType: 'long',
-          buttonColor: 'black',
-        });
-        this.container.nativeElement.appendChild(button);
-      } else {
-        this.errorMessage.set('Google Pay not ready.');
-      }
-    } catch (error) {
-      console.error(error);
-    }
-  }
-
-  private readonly tokenizationSpecification = computed(() => {
-    return {
-      type: 'PAYMENT_GATEWAY',
-      parameters: {
-        gateway:
-          this.paymentProduct?.paymentProduct320SpecificData?.gateway?.trim().toLowerCase() ??
-          'gateway',
-        gatewayMerchantId: 'DemoMerchant',
-      },
-    } as const;
-  });
-
-  private getCardPaymentMethod() {
-    const tokenizationSpecification = this.tokenizationSpecification();
-    if (!tokenizationSpecification) {
-      console.error('Missing tokenization specification');
-      return;
-    }
-
-    return {
-      type: 'CARD',
-      parameters: {
-        allowedAuthMethods: this.baseAllowedAuthMethods,
-        allowedCardNetworks: this.paymentProduct?.paymentProduct320SpecificData?.networks,
-      },
-      tokenizationSpecification,
-    };
-  }
-
-  private getPaymentDataRequest() {
-    const request: any = {
-      ...this.baseRequest,
-      allowedPaymentMethods: [this.getCardPaymentMethod()],
-      merchantInfo: {
-        merchantName: 'DemoMerchant',
-      },
-      transactionInfo: {
-        totalPriceStatus: 'FINAL',
-        totalPrice: NumberFormatter.formatAmountForGooglePay(
-          this.paymentContext?.amountOfMoney.currencyCode ?? 'EUR',
-          this.paymentContext?.amountOfMoney.amount ?? 1000,
-        ),
-        currencyCode: this.paymentContext?.amountOfMoney.currencyCode,
-        countryCode: this.paymentContext?.countryCode,
-      },
-    };
-    return request;
-  }
-
-  private async handleClick() {
-    try {
-      const paymentData = await this.paymentsClient.loadPaymentData(this.getPaymentDataRequest());
-      const token = paymentData?.paymentMethodData?.tokenizationData?.token;
+      this.sdk = init(StorageService.getSessionData()!);
+      this.paymentProduct = await PaymentProductService.getPaymentProduct(
+        this.sdk,
+        Number(StorageService.getPaymentProductId()!),
+        this.paymentContext!,
+      );
 
       if (!this.paymentProduct) {
-        this.errorMessage.set('Payment product not found.');
+        void this.router.navigate(['/payment']);
         return;
       }
 
-      const paymentRequest = new PaymentRequest(this.paymentProduct as PaymentProduct);
+      const googlePay = await this.sdk
+        .googlePay(this.paymentContext!)
+        .config(
+          GooglePayUtility.createConfig(this.paymentContext!.amountOfMoney.amount, (result) => {
+            this.encryptedPaymentData = result.encryptedPaymentData;
+          }),
+        )
+        .on('paymentSuccess', (result) => {
+          this.errorMessage.set('');
+          this.paymentResult.set(result);
+        })
+        .on('paymentError', (error) => this.errorMessage.set(error.message))
+        .mount(GOOGLE_PAY_CONTAINER_ID);
 
-      paymentRequest.setValue('encryptedPaymentData', token);
-
-      if (paymentRequest.validate().isValid && !!this.sdk) {
-        EncryptionService.encrypt(this.sdk as OnlinePaymentSdk, paymentRequest)
-          .then(() => {
-            StorageService.setPaymentRequest(paymentRequest);
-            void this.router.navigate(['/payment/finalize']);
-          })
-          .catch((errors) => {
-            this.errorMessage.set('Errors: ' + JSON.stringify(errors));
-          });
+      if (!this.isActive) {
+        googlePay.unmount();
+        return;
       }
-    } catch (error) {
-      console.error(error);
+
+      this.googlePay = googlePay;
+      this.isMounted.set(true);
+    } finally {
+      this.loader.hide();
     }
+  }
+
+  async continuePayment() {
+    // With authorizePayment the token arrives there, not in paymentSuccess.
+    const paymentResult = this.paymentResult();
+    const encryptedPaymentData = paymentResult?.encryptedPaymentData ?? this.encryptedPaymentData;
+
+    if (!this.sdk || !this.paymentProduct || !paymentResult || !encryptedPaymentData) {
+      return;
+    }
+
+    const paymentRequest = new PaymentRequest(this.paymentProduct);
+
+    paymentRequest.setValue('encryptedPaymentData', encryptedPaymentData);
+
+    if (!paymentRequest.validate().isValid) {
+      this.errorMessage.set('The Google Pay payment data is not valid.');
+      return;
+    }
+
+    try {
+      await EncryptionService.encrypt(this.sdk, paymentRequest);
+      StorageService.setPaymentRequest(paymentRequest, paymentResult.total);
+      void this.router.navigate(['/payment/finalize']);
+    } catch (error) {
+      this.errorMessage.set((error as SdkError).message);
+    }
+  }
+
+  formatAddress(address: GooglePayAddress) {
+    return GooglePayUtility.formatAddress(address);
+  }
+
+  formatTotal(amount: number) {
+    return NumberFormatter.formatAmount(
+      this.paymentContext?.amountOfMoney.currencyCode ?? 'EUR',
+      amount,
+    );
   }
 
   getFormattedAmount() {
     return NumberFormatter.formatAmount(
       this.paymentContext?.amountOfMoney.currencyCode ?? 'EUR',
-      this.paymentContext?.amountOfMoney.amount ?? 1000,
+      this.paymentContext?.amountOfMoney.amount ?? 0,
     );
   }
 

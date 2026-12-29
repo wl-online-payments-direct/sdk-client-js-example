@@ -153,7 +153,7 @@
 
 		if (product?.paymentMethod === 'card') {
 			await goto(resolve('/payment/credit-card'));
-		} else if (product?.paymentMethod === 'mobile' && product?.label === 'GOOGLEPAY') {
+		} else if (product?.id === 320) {
 			await goto(resolve('/payment/google-pay'));
 		} else {
 			errorMessage = translations.this_demo_supports_only_card_payment_and_google_pay;

@@ -45,7 +45,7 @@ const paymentRequest = ref<string>(JSON.stringify(StorageService.getPaymentReque
 
 onMounted(() => {
     const sessionDetails = StorageService.getSessionData();
-    const context = StorageService.getPaymentContext();
+    const context = StorageService.getFinalPaymentContext();
     const cardPaymentSpecificData = StorageService.getCardPaymentSpecificData();
 
     if (sessionDetails) {

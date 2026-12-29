@@ -105,9 +105,17 @@ export const processPayment = (req, res) => {
 
     if (req.body.data) {
         paymentData.encryptedCustomerInput = req.body.data;
-        paymentData.cardPaymentMethodSpecificInput = {
-            paymentProductId: req.body.paymentProductId
-        };
+
+        // Google Pay (320) is a mobile payment method, so it goes in mobilePaymentMethodSpecificInput.
+        if (req.body.paymentProductId === 320) {
+            paymentData.mobilePaymentMethodSpecificInput = {
+                paymentProductId: req.body.paymentProductId
+            };
+        } else {
+            paymentData.cardPaymentMethodSpecificInput = {
+                paymentProductId: req.body.paymentProductId
+            };
+        }
     } else if (req.body.token) {
         paymentData.cardPaymentMethodSpecificInput = {
             token: req.body.token,

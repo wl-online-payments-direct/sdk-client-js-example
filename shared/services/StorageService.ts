@@ -26,7 +26,8 @@ const LocalStorageInitialData = {
     accountOnFileId: null,
     encryptedData: null,
     cardPaymentSpecificData: null,
-    paymentRequest: null
+    paymentRequest: null,
+    confirmedAmount: null
 };
 
 type Storage = {
@@ -37,6 +38,7 @@ type Storage = {
     encryptedData: string | null;
     cardPaymentSpecificData: CardPaymentSpecificData | null;
     paymentRequest: PaymentInfo | null;
+    confirmedAmount: PaymentContextWithAmount['amountOfMoney'] | null;
 };
 
 const StorageService = () => {
@@ -95,11 +97,14 @@ const StorageService = () => {
         setItem('cardPaymentSpecificData', value);
     };
 
-    const setPaymentRequest = (value: PaymentRequest) => {
+    // Pass confirmedAmount when the customer confirmed another amount than the one in the payment context, for example
+    // with shipping costs added in the Google Pay window.
+    const setPaymentRequest = (value: PaymentRequest, confirmedAmount: Storage['confirmedAmount'] = null) => {
         setItem('paymentRequest', {
             ...value?.getValues(),
             tokenize: value?.getTokenize()
         });
+        setItem('confirmedAmount', confirmedAmount);
     };
 
     const getSessionData = (): Storage['sessionData'] => {
@@ -108,6 +113,17 @@ const StorageService = () => {
 
     const getPaymentContext = (): Storage['paymentContext'] => {
         return getItem('paymentContext');
+    };
+
+    // The payment context for creating the payment, with the amount the customer confirmed.
+    // In your own integration, calculate the final amount on your server. Do not trust the amount sent by the browser.
+    const getFinalPaymentContext = (): Storage['paymentContext'] => {
+        const paymentContext = getPaymentContext();
+        const confirmedAmount: Storage['confirmedAmount'] = getItem('confirmedAmount');
+
+        return paymentContext && confirmedAmount
+            ? { ...paymentContext, amountOfMoney: confirmedAmount }
+            : paymentContext;
     };
 
     const getPaymentProductId = (): Storage['paymentProductId'] => {
@@ -137,6 +153,7 @@ const StorageService = () => {
         getEncryptedData,
         getCardPaymentSpecificData,
         getPaymentContext,
+        getFinalPaymentContext,
         getPaymentProductId,
         setSession,
         setPaymentContext,

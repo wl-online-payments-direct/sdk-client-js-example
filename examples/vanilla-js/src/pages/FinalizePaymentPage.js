@@ -80,7 +80,7 @@ const FinalizePaymentPage = () => {
         apiResponsePlaceholder.style.display = 'none';
 
         Loader.show();
-        const payment = StorageService.getPaymentContext();
+        const payment = StorageService.getFinalPaymentContext();
         ApiService.createPayment({
             ...payment,
             ...(StorageService.getCardPaymentSpecificData() && StorageService.getAccountOnFileId()

@@ -42,7 +42,7 @@ export class FinalizePaymentPage {
 
   sdk: OnlinePaymentSdk | null = null;
   paymentProduct: PaymentProduct | null = null;
-  paymentContext: PaymentContextWithAmount | null = StorageService.getPaymentContext();
+  paymentContext: PaymentContextWithAmount | null = StorageService.getFinalPaymentContext();
 
   paymentResponse = signal('');
   paymentData = signal<PaymentData | null>(null);

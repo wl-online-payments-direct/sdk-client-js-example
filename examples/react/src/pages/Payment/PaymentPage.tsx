@@ -116,7 +116,7 @@ const PaymentPage = () => {
 
         if (product?.paymentMethod === 'card') {
             navigate(`/payment/credit-card/`);
-        } else if (product?.paymentMethod === 'mobile' && product?.label === 'GOOGLEPAY') {
+        } else if (product?.id === 320) {
             navigate('/payment/google-pay/');
         } else {
             setErrorMessage(translations.this_demo_supports_only_card_payment_and_google_pay);

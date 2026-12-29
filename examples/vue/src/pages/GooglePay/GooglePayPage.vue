@@ -10,13 +10,16 @@
  * Please contact Worldline for questions regarding license and user rights.
  */
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, toRaw } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import {
+    type GooglePayInstance,
+    type GooglePayPaymentResult,
     init,
     type OnlinePaymentSdk,
     type PaymentContextWithAmount,
-    PaymentProduct,
-    PaymentRequest
+    type PaymentProduct,
+    PaymentRequest,
+    type SdkError
 } from 'onlinepayments-sdk-client-js';
 import { useRouter } from 'vue-router';
 import RouterService from '../../services/RouterService.ts';
@@ -24,179 +27,110 @@ import LoaderService from '../../services/LoaderService.ts';
 import StorageService from '@shared/services/StorageService';
 import NumberFormatter from '@shared/utilities/NumberFormatter';
 import EncryptionService from '@shared/services/EncryptionService';
+import GooglePayUtility, { GOOGLE_PAY_CONTAINER_ID } from '@shared/utilities/GooglePayUtility';
 import translations from '../../translations/translations.ts';
 import Logo from '../../components/Logo/Logo.vue';
 import PaymentProductService from '@shared/services/PaymentProductService.ts';
 
-declare global {
-    interface Window {
-        google?: any;
-    }
-}
-
 const router = useRouter();
 const { redirectToPage } = RouterService(router);
 
-const googlePayContainer = ref<HTMLElement | null>(null);
-
 const sdk = shallowRef<OnlinePaymentSdk>();
-const paymentProduct = ref<PaymentProduct | null>();
-
-const paymentContext = ref<PaymentContextWithAmount>();
+const paymentProduct = shallowRef<PaymentProduct | null>(null);
+const paymentContext = ref<PaymentContextWithAmount | null>(StorageService.getPaymentContext());
+const paymentResult = shallowRef<GooglePayPaymentResult | null>(null);
 
 const errorMessage = ref('');
+const isMounted = ref(false);
 
-let paymentsClient: any;
-
-const isLoading = ref(true);
-
-const ENVIRONMENT = 'TEST' as const;
-const baseRequest = { apiVersion: 2, apiVersionMinor: 0 } as const;
-const baseAllowedCardNetworks = ['MASTERCARD', 'VISA'] as const;
-const baseAllowedAuthMethods = ['PAN_ONLY', 'CRYPTOGRAM_3DS'] as const;
+let googlePay: GooglePayInstance | null = null;
+// With authorizePayment the token arrives there, not in paymentSuccess.
+let encryptedPaymentData: string | undefined;
+let isActive = true;
 
 const initData = async () => {
     LoaderService.show();
-    const sessionDetails = StorageService.getSessionData();
-    const productId = StorageService.getPaymentProductId();
-    const context = StorageService.getPaymentContext();
-
-    if (sessionDetails) {
-        sdk.value = init(sessionDetails);
-    }
-
-    if (context) {
-        paymentContext.value = context;
-    }
-
-    if (productId) {
-        paymentProduct.value = await PaymentProductService.getPaymentProduct(sdk.value!, Number(productId), context!);
-    }
-
-    if (!paymentProduct.value) {
-        redirectToPage('/payment');
-    }
-
-    if (!window.google?.payments?.api) {
-        errorMessage.value = translations.error_loading_google_pay;
-        return;
-    }
-
-    paymentsClient = new window.google.payments.api.PaymentsClient({
-        environment: ENVIRONMENT
-    });
-
-    void isGooglePayButtonReady();
-    LoaderService.hide();
-    isLoading.value = false;
-};
-
-onMounted(() => {
-    initData().catch((error) => console.log(error));
-});
-
-const tokenizationSpecification = computed(() => {
-    return {
-        type: 'PAYMENT_GATEWAY',
-        parameters: {
-            gateway: paymentProduct.value?.paymentProduct320SpecificData?.gateway?.trim().toLowerCase() ?? 'gateway',
-            gatewayMerchantId: 'DemoMerchant'
-        }
-    };
-});
-
-const getCardPaymentMethod = () => {
-    const networks = paymentProduct.value?.paymentProduct320SpecificData?.networks ?? baseAllowedCardNetworks;
-
-    return {
-        type: 'CARD',
-        parameters: {
-            allowedAuthMethods: baseAllowedAuthMethods,
-            allowedCardNetworks: networks
-        },
-        tokenizationSpecification: tokenizationSpecification.value
-    };
-};
-
-const isGooglePayButtonReady = async () => {
-    const baseCardPaymentMethod = {
-        type: 'CARD',
-        parameters: {
-            allowedAuthMethods: baseAllowedAuthMethods,
-            allowedCardNetworks: baseAllowedCardNetworks
-        }
-    };
 
     try {
-        const isReady = await paymentsClient.isReadyToPay({
-            ...baseRequest,
-            allowedPaymentMethods: [baseCardPaymentMethod]
-        });
-
-        if (isReady.result) {
-            const button = paymentsClient.createButton({
-                onClick: () => handleClick(),
-                allowedPaymentMethods: [getCardPaymentMethod()],
-                buttonType: 'long',
-                buttonColor: 'black'
-            });
-
-            if (googlePayContainer.value) {
-                googlePayContainer.value.appendChild(button);
-            }
-        } else {
-            errorMessage.value = translations.google_pay_not_ready;
-        }
-    } catch (error) {
-        console.error(error);
-    }
-};
-
-const getPaymentDataRequest = () => {
-    return {
-        ...baseRequest,
-        allowedPaymentMethods: [getCardPaymentMethod()],
-        merchantInfo: {
-            merchantName: 'DemoMerchant'
-        },
-        transactionInfo: {
-            totalPriceStatus: 'FINAL',
-            totalPrice: NumberFormatter.formatAmountForGooglePay(
-                paymentContext.value?.amountOfMoney.currencyCode ?? 'EUR',
-                paymentContext.value?.amountOfMoney.amount ?? 1000
-            ),
-            currencyCode: paymentContext.value?.amountOfMoney.currencyCode,
-            countryCode: paymentContext.value?.countryCode
-        }
-    };
-};
-
-const handleClick = async () => {
-    try {
-        const paymentData = await paymentsClient.loadPaymentData(getPaymentDataRequest());
-        const token = paymentData?.paymentMethodData?.tokenizationData?.token;
+        sdk.value = init(StorageService.getSessionData()!);
+        paymentProduct.value = await PaymentProductService.getPaymentProduct(
+            sdk.value,
+            Number(StorageService.getPaymentProductId()),
+            paymentContext.value!
+        );
 
         if (!paymentProduct.value) {
-            errorMessage.value = translations.payment_product_not_found;
+            redirectToPage('/payment');
             return;
         }
 
-        const paymentRequest = new PaymentRequest(toRaw(paymentProduct.value) as PaymentProduct);
-        paymentRequest.setValue('encryptedPaymentData', token);
+        const instance = await sdk.value
+            .googlePay(paymentContext.value!)
+            .config(
+                GooglePayUtility.createConfig(paymentContext.value!.amountOfMoney.amount, (result) => {
+                    encryptedPaymentData = result.encryptedPaymentData;
+                })
+            )
+            .on('paymentSuccess', (result) => {
+                errorMessage.value = '';
+                paymentResult.value = result;
+            })
+            .on('paymentError', (error) => (errorMessage.value = error.message))
+            .mount(GOOGLE_PAY_CONTAINER_ID);
 
-        if (paymentRequest.validate().isValid && sdk.value) {
-            try {
-                await EncryptionService.encrypt(sdk.value, paymentRequest);
-                StorageService.setPaymentRequest(paymentRequest);
-                redirectToPage('/payment/finalize');
-            } catch (errors) {
-                errorMessage.value = 'Errors: ' + JSON.stringify(errors);
-            }
+        if (!isActive) {
+            instance.unmount();
+            return;
         }
-    } catch (err) {
-        console.error(err);
+
+        googlePay = instance;
+        isMounted.value = true;
+    } finally {
+        LoaderService.hide();
     }
 };
+
+onMounted(() => {
+    initData().catch(
+        (error: SdkError) =>
+            (errorMessage.value = GooglePayUtility.isNotAvailable(error)
+                ? translations.google_pay_not_available
+                : error.message)
+    );
+});
+
+onBeforeUnmount(() => {
+    isActive = false;
+    googlePay?.unmount();
+});
+
+const continuePayment = async () => {
+    const token = paymentResult.value?.encryptedPaymentData ?? encryptedPaymentData;
+
+    if (!sdk.value || !paymentProduct.value || !paymentResult.value || !token) {
+        return;
+    }
+
+    const paymentRequest = new PaymentRequest(paymentProduct.value);
+
+    paymentRequest.setValue('encryptedPaymentData', token);
+
+    if (!paymentRequest.validate().isValid) {
+        errorMessage.value = translations.google_pay_data_not_valid;
+        return;
+    }
+
+    try {
+        await EncryptionService.encrypt(sdk.value, paymentRequest);
+        StorageService.setPaymentRequest(paymentRequest, paymentResult.value.total);
+        redirectToPage('/payment/finalize');
+    } catch (error) {
+        errorMessage.value = (error as SdkError).message;
+    }
+};
+
+const formatAmount = (amount: number) =>
+    NumberFormatter.formatAmount(paymentContext.value?.amountOfMoney.currencyCode ?? 'EUR', amount);
 </script>
 
 <template>
@@ -206,35 +140,56 @@ const handleClick = async () => {
         <p class="self-start m-0">
             <strong>
                 {{ translations.total_amount }}
-                {{
-                    paymentContext?.amountOfMoney?.currencyCode &&
-                    paymentContext?.amountOfMoney.amount &&
-                    NumberFormatter.formatAmount(
-                        paymentContext.amountOfMoney.currencyCode,
-                        paymentContext.amountOfMoney.amount
-                    )
-                }}
-                {{ paymentContext?.amountOfMoney?.currencyCode }}
+                {{ paymentContext && formatAmount(paymentContext.amountOfMoney.amount) }}
+                {{ paymentContext?.amountOfMoney.currencyCode }}
             </strong>
         </p>
         <RouterLink to="/payment/" class="button link self-start">
             {{ translations.back_to_payment_method_selection }}
         </RouterLink>
-        <div
-            class="form flex column center m-0"
-            :class="{
-                form: true,
-                flex: true,
-                column: true,
-                center: true,
-                'm-0': true,
-                'form-max-height': true,
-                invisible: isLoading
-            }"
-        >
-            <div ref="googlePayContainer" class="gpay-container"></div>
-            <div v-if="errorMessage" class="error">{{ translations.google_pay_not_ready }}</div>
+        <div class="form google-pay-panel form-max-height" :class="{ invisible: !isMounted }" :hidden="!!paymentResult">
+            <p class="m-0">{{ translations.google_pay_description }}</p>
+            <p class="m-0">{{ translations.google_pay_shipping_info }}</p>
+            <div :id="GOOGLE_PAY_CONTAINER_ID" class="google-pay-button"></div>
         </div>
-        <div id="error" class="error">{{ errorMessage }}</div>
+        <div v-if="paymentResult" class="form google-pay-panel">
+            <h2 class="m-0">{{ translations.customer_details }}</h2>
+            <dl class="google-pay-summary">
+                <dt>{{ translations.card }}</dt>
+                <dd>{{ paymentResult.cardDescription ?? '-' }}</dd>
+                <dt>{{ translations.total }}</dt>
+                <dd>{{ formatAmount(paymentResult.total.amount) }} {{ paymentContext?.amountOfMoney.currencyCode }}</dd>
+                <dt>{{ translations.shipping_option }}</dt>
+                <dd>{{ paymentResult.shippingOptionId ?? '-' }}</dd>
+                <dt>{{ translations.email }}</dt>
+                <dd>{{ paymentResult.email ?? '-' }}</dd>
+                <dt>{{ translations.shipping_address }}</dt>
+                <dd>
+                    <template v-if="paymentResult.shippingAddress">
+                        <div
+                            v-for="(line, index) in GooglePayUtility.formatAddress(paymentResult.shippingAddress)"
+                            :key="index"
+                        >
+                            {{ line }}
+                        </div>
+                    </template>
+                    <template v-else>-</template>
+                </dd>
+                <dt>{{ translations.billing_address }}</dt>
+                <dd>
+                    <template v-if="paymentResult.billingAddress">
+                        <div
+                            v-for="(line, index) in GooglePayUtility.formatAddress(paymentResult.billingAddress)"
+                            :key="index"
+                        >
+                            {{ line }}
+                        </div>
+                    </template>
+                    <template v-else>-</template>
+                </dd>
+            </dl>
+            <button type="button" class="button primary" @click="continuePayment">{{ translations.continue }}</button>
+        </div>
+        <div v-if="errorMessage" id="errorMessage" class="error">{{ errorMessage }}</div>
     </div>
 </template>

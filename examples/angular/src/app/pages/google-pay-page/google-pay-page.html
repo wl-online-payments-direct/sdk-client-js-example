@@ -1,16 +1,61 @@
 <ng-container>
-  <div class="page flex column center">
+  <div class="flex column center m-0">
     <wl-logo></wl-logo>
     <h1 class="m-0">Pay with Google Pay</h1>
-    <p class="self-start m-0"><strong>
-      Total amount: {{ getFormattedAmount() }}
-      {{ getCurrency() }}
-    </strong></p>
+    <p class="self-start m-0">
+      <strong>
+        Total amount: {{ getFormattedAmount() }}
+        {{ getCurrency() }}
+      </strong>
+    </p>
     <a routerLink="/payment" class="button link self-start">← Back to payment method selection</a>
+    <div
+      class="form google-pay-panel form-max-height"
+      [class.invisible]="!isMounted()"
+      [hidden]="paymentResult()"
+    >
+      <p class="m-0">Pay with a card saved in your Google account.</p>
+      <p class="m-0">Shipping is calculated in the Google Pay window.</p>
+      <div class="google-pay-button" [id]="containerId"></div>
+    </div>
+    @if (paymentResult(); as result) {
+      <div class="form google-pay-panel">
+        <h2 class="m-0">Customer details</h2>
+        <dl class="google-pay-summary">
+          <dt>Card</dt>
+          <dd>{{ result.cardDescription ?? '-' }}</dd>
+          <dt>Total</dt>
+          <dd>{{ formatTotal(result.total.amount) }} {{ getCurrency() }}</dd>
+          <dt>Shipping option</dt>
+          <dd>{{ result.shippingOptionId ?? '-' }}</dd>
+          <dt>Email</dt>
+          <dd>{{ result.email ?? '-' }}</dd>
+          <dt>Shipping address</dt>
+          <dd>
+            @if (result.shippingAddress) {
+              @for (line of formatAddress(result.shippingAddress); track $index) {
+                <div>{{ line }}</div>
+              }
+            } @else {
+              -
+            }
+          </dd>
+          <dt>Billing address</dt>
+          <dd>
+            @if (result.billingAddress) {
+              @for (line of formatAddress(result.billingAddress); track $index) {
+                <div>{{ line }}</div>
+              }
+            } @else {
+              -
+            }
+          </dd>
+        </dl>
+        <button type="button" class="button primary" (click)="continuePayment()">Continue</button>
+      </div>
+    }
+    @if (errorMessage()) {
+      <div class="error" id="errorMessage">{{ errorMessage() }}</div>
+    }
   </div>
-  <div class="form flex column center m-0 form-max-height" [class.invisible]="isLoading" #googlePayContainer></div>
-  @if (errorMessage()) {
-    <div class='error' id='errorMessage'>{{ errorMessage() }}</div>
-  }
 </ng-container>
-

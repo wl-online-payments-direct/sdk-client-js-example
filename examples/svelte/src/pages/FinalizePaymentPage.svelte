@@ -57,8 +57,8 @@
 			paymentData = { type: 'encrypted', data: encryptedData ?? '' };
 		}
 
-		if (StorageService.getPaymentContext()) {
-			paymentContext = StorageService.getPaymentContext()!;
+		if (StorageService.getFinalPaymentContext()) {
+			paymentContext = StorageService.getFinalPaymentContext()!;
 		}
 	});
 

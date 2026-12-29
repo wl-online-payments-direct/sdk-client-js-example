@@ -51,13 +51,7 @@ const NumberFormatter = () => {
         return numberFormatter.format(decimals > 0 ? amount / Math.pow(10, decimals) : amount);
     };
 
-    const formatAmountForGooglePay = (currencyCode: string, amount: number): string => {
-        const formattedAmount = formatAmount(currencyCode, amount);
-
-        return formattedAmount.replace(/,/g, '');
-    };
-
-    return { formatAmount, formatAmountForGooglePay };
+    return { formatAmount };
 };
 
 export default NumberFormatter();

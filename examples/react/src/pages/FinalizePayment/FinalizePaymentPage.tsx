@@ -77,8 +77,8 @@ const FinalizePaymentPage = () => {
             setPaymentData({ type: 'encrypted', data: StorageService.getEncryptedData() ?? '' });
         }
 
-        if (StorageService.getPaymentContext()) {
-            setPaymentContext(StorageService.getPaymentContext()!);
+        if (StorageService.getFinalPaymentContext()) {
+            setPaymentContext(StorageService.getFinalPaymentContext()!);
         }
 
         hide();

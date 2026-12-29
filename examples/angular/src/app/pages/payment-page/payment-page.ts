@@ -152,7 +152,7 @@ export class PaymentPage {
 
     if (product?.paymentMethod === 'card') {
       void this.router.navigate(['/payment/credit-card']);
-    } else if (product?.paymentMethod === 'mobile' && product?.label === 'GOOGLEPAY') {
+    } else if (product?.id === 320) {
       void this.router.navigate(['/payment/google-pay']);
     } else {
       this.errorMessage.set('This payment product is not supported in this demo.');

@@ -1,7 +1,7 @@
 {
     "name": "vue-example",
     "private": true,
-    "version": "1.1.0",
+    "version": "1.2.0",
     "type": "module",
     "scripts": {
         "start": "concurrently \"vite\" \"yarn watch-styles\"",
@@ -24,7 +24,7 @@
         "concurrently": "^9.2.1",
         "typescript": "~5.9.3",
         "sass": "^1.97.3",
-        "vite": "^7.3.7",
+        "vite": "^7.3.8",
         "vue-tsc": "^3.2.5"
     }
 }
